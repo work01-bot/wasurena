@@ -213,6 +213,14 @@ textarea { min-height: 72px; resize: vertical; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .note { font-size: 13px; color: var(--sub); margin: 0; }
 
+/* ノートの切り替えタブ（横にスクロールできる） */
+.notes { display: flex; gap: 8px; overflow-x: auto; margin: 0 0 12px; padding: 2px 0 4px; scrollbar-width: none; }
+.notes::-webkit-scrollbar { display: none; }
+.note-tab { flex-shrink: 0; min-height: 44px; border-radius: 999px; padding: 6px 16px; font-size: 14px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.note-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.note-tab.add { color: var(--accent); border-style: dashed; font-weight: normal; }
+.badge { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--bad); color: #fff; font-size: 12px; line-height: 20px; text-align: center; }
+
 /* 合格プラン・教材 */
 .plan { margin-top: 16px; }
 .plan-row { display: grid; grid-template-columns: 1fr; gap: 10px; align-items: end; margin-bottom: 8px; }
@@ -247,6 +255,9 @@ details.sub textarea { margin: 6px 0 8px; }
     <h1 class="brand"><img src="favicon.svg" alt="" width="36" height="36"><span>ワスレナ<small id="subtitle">忘却曲線で復習のタイミングを管理</small></span></h1>
     <button class="icon-btn" id="themeBtn" type="button" aria-label="表示の明るさを切り替え">🌙 ダーク</button>
   </header>
+
+  <!-- ===== ノート（資格・勉強ごと）の切り替え ===== -->
+  <nav class="notes" id="noteBar" aria-label="ノートの切り替え"></nav>
 
   <!-- ===== 上の数字 ===== -->
   <section class="stats" aria-label="学習の状況">
@@ -384,11 +395,11 @@ details.sub textarea { margin: 6px 0 8px; }
 
       <!-- ===== ⑥ 設定 ===== -->
       <section class="card">
-        <details class="settings">
+        <details class="settings" id="settingsBox">
           <summary>設定・データ管理</summary>
           <div class="form">
             <div>
-              <label for="sExam">資格名</label>
+              <label for="sExam">このノートの名前（資格名など）</label>
               <input id="sExam" maxlength="40">
             </div>
             <div>
@@ -401,8 +412,11 @@ details.sub textarea { margin: 6px 0 8px; }
               <button type="button" class="small-btn" id="importBtn">バックアップから戻す</button>
               <input type="file" id="importFile" accept="application/json,.json" hidden>
             </div>
-            <button type="button" class="small-btn danger" id="clearBtn">すべてのデータを削除</button>
-            <p class="note">データはこのブラウザの中だけに保存されます。スマホとPCでデータは共有されないので、移すときは「バックアップを保存」→ もう一方で「バックアップから戻す」を使ってください。</p>
+            <div class="btn-row">
+              <button type="button" class="small-btn danger" id="clearBtn">このノートの記録を全部消す</button>
+              <button type="button" class="small-btn danger" id="delNoteBtn">このノートを削除</button>
+            </div>
+            <p class="note">データはこのブラウザの中だけに保存されます。スマホとPCでデータは共有されないので、移すときは「バックアップを保存」→ もう一方で「バックアップから戻す」を使ってください。バックアップには、すべてのノートが入ります。</p>
           </div>
         </details>
       </section>
@@ -432,7 +446,7 @@ const RESULT_LABEL = { good: 'できた', so: 'あいまい', bad: '忘れた' }
 // 最初の状態（データが何もないとき）
 function emptyData() {
   return {
-    settings: { examName: 'ITパスポート', examDate: '2026-11-30', theme: null, dailyMinutes: 60 },
+    settings: { examName: 'ITパスポート', examDate: '2026-11-30', dailyMinutes: 60 },
     items: [],      // 学習項目のリスト
     log: {},        // 日ごとの復習回数 例：{ "2026-11-07": 3 }
     materials: [],  // 教材（参考書・動画など）と章の進み具合
@@ -443,8 +457,10 @@ function emptyData() {
 // 読み込んだデータの足りない部分を、最初の状態で補う
 function normalize(d) {
   const base = emptyData();
+  const { theme, ...settings } = d.settings || {}; // 表示の明るさはノートごとではなく全体で持つ
   return {
-    settings: { ...base.settings, ...(d.settings || {}) },
+    id: d.id || makeId(),
+    settings: { ...base.settings, ...settings },
     items: d.items || [],
     log: d.log || {},
     materials: d.materials || [],
@@ -454,25 +470,60 @@ function normalize(d) {
 
 /* ===========================================================
    保存と読み込み
+   「ノート」＝資格や勉強ごとのまとまり。いくつでも作れて、上のタブで切り替えます。
+   保存の形：{ theme, currentId（今開いているノート）, notes: [ノート, ノート, ...] }
    =========================================================== */
-function loadData() {
+function loadStore() {
   try {
     const text = localStorage.getItem(STORAGE_KEY);
-    if (text) return normalize(JSON.parse(text));
+    if (text) return toStore(JSON.parse(text));
   } catch (e) { /* 読めなかったときは空から始める */ }
-  return emptyData();
+  const note = normalize(emptyData());
+  return { theme: null, currentId: note.id, notes: [note] };
+}
+
+// 読み込んだデータを、ノートをいくつも持てる形にそろえる
+function toStore(d) {
+  if (Array.isArray(d.notes) && d.notes.length) {
+    const notes = d.notes.map(normalize);
+    const currentId = notes.some(n => n.id === d.currentId) ? d.currentId : notes[0].id;
+    return { theme: d.theme || null, currentId, notes };
+  }
+  // 以前の形（ノートが1つだけ）なら、それを1冊目のノートにする
+  if (!Array.isArray(d.items)) throw new Error('形がちがいます');
+  const note = normalize(d);
+  return { theme: (d.settings && d.settings.theme) || null, currentId: note.id, notes: [note] };
 }
 
 function saveData() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
   } catch (e) {
     showToast('保存できませんでした（プライベートモードなどでは保存できないことがあります）');
   }
 }
 
-let data = loadData();
+let store = loadStore();
+let data = store.notes.find(n => n.id === store.currentId);  // 今開いているノート
 let selectedId = null;  // グラフに表示している項目
+
+// 今開いているノートの中身を入れ替える（サンプル・全削除などで使う）
+function replaceCurrent(fresh) {
+  fresh.id = data.id;
+  store.notes[store.notes.indexOf(data)] = fresh;
+  data = fresh;
+}
+
+// 別のノートに切り替える
+function switchNote(id) {
+  const note = store.notes.find(n => n.id === id);
+  if (!note) return;
+  store.currentId = id;
+  data = note;
+  selectedId = null;
+  saveData();
+  render();
+}
 
 /* ===========================================================
    日付の計算
@@ -609,8 +660,20 @@ function esc(s) {
 function pct(r) { return Math.round(r * 100) + '%'; }
 function colorOf(r) { return r >= 0.8 ? 'var(--good)' : r >= THRESHOLD ? 'var(--mid)' : 'var(--bad)'; }
 
+// ノートのタブ（数字はそのノートの今日やる復習の数）
+function renderNotes() {
+  const t = today();
+  $('#noteBar').innerHTML = store.notes.map(n => {
+    const due = n.items.filter(i => i.nextDate <= t).length;
+    const active = n === data;
+    return `<button type="button" class="note-tab ${active ? 'active' : ''}" data-action="note" data-id="${n.id}" aria-pressed="${active}">
+      ${esc(n.settings.examName || '名前なし')}${due ? `<span class="badge" aria-label="今日の復習${due}件">${due}</span>` : ''}</button>`;
+  }).join('') + '<button type="button" class="note-tab add" data-action="add-note">＋ ノートを追加</button>';
+}
+
 function render() {
   applyTheme();
+  renderNotes();
   renderStats();
   renderToday();
   renderPlan();
@@ -1036,11 +1099,11 @@ function renderSettings() {
    最初はスマホ・PCの設定に合わせ、ボタンで手動切替できます
    =========================================================== */
 function isDark() {
-  if (data.settings.theme) return data.settings.theme === 'dark';
+  if (store.theme) return store.theme === 'dark';
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 function applyTheme() {
-  if (data.settings.theme) document.documentElement.dataset.theme = data.settings.theme;
+  if (store.theme) document.documentElement.dataset.theme = store.theme;
   else delete document.documentElement.dataset.theme;
   $('#themeBtn').textContent = isDark() ? '☀️ ライト' : '🌙 ダーク';
 }
@@ -1087,7 +1150,7 @@ function loadSample() {
   ].join('\n'));
   [0, 1, 2].forEach((i, k) => { book.chapters[i].done = true; book.chapters[i].doneDate = D(-12 + k * 4); });
   fresh.materials = [book, createMaterial('過去問（サンプル）', '問題集・過去問', '令和6年度\n令和5年度\n令和4年度')];
-  data = fresh;
+  replaceCurrent(fresh);
   selectedId = null;
   saveData();
   render();
@@ -1135,6 +1198,11 @@ document.addEventListener('click', e => {
     renderCurve();
     $('#curveCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  if (action === 'note' && id !== data.id) {
+    switchNote(id);
+    showToast(`「${data.settings.examName}」に切り替えました`);
+  }
+  if (action === 'add-note') addNote();
   if (action === 'del-material') {
     const m = data.materials.find(x => x.id === id);
     if (m && confirm(`教材「${m.title}」を削除しますか？（元に戻せません）`)) {
@@ -1237,28 +1305,51 @@ $('#savePlanBtn').addEventListener('click', () => {
 });
 
 $('#themeBtn').addEventListener('click', () => {
-  data.settings.theme = isDark() ? 'light' : 'dark';
+  store.theme = isDark() ? 'light' : 'dark';
   saveData();
   applyTheme();
 });
 
-$('#sExam').addEventListener('input', e => { data.settings.examName = e.target.value; saveData(); renderStats(); });
+$('#sExam').addEventListener('input', e => { data.settings.examName = e.target.value; saveData(); renderStats(); renderNotes(); });
 $('#sDate').addEventListener('change', e => { data.settings.examDate = e.target.value; saveData(); renderStats(); });
 $('#sampleBtn').addEventListener('click', loadSample);
 
 $('#clearBtn').addEventListener('click', () => {
-  if (!confirm('すべての学習項目と記録を削除します。元に戻せません。よろしいですか？')) return;
-  const settings = data.settings;
-  data = emptyData();
-  data.settings = settings;
+  if (!confirm(`ノート「${data.settings.examName}」の学習項目・教材・記録をすべて消します。元に戻せません。よろしいですか？`)) return;
+  const fresh = normalize(emptyData());
+  fresh.settings = data.settings;
+  replaceCurrent(fresh);
   saveData();
   render();
-  showToast('すべてのデータを削除しました');
+  showToast('このノートの記録をすべて消しました');
 });
 
-// バックアップ（ファイルに書き出す）
+// ノートの追加
+function addNote() {
+  const name = (prompt('新しいノートの名前（資格名や参考書の名前など）', '') || '').trim();
+  if (!name) return;
+  const note = normalize({ settings: { examName: name.slice(0, 40), examDate: '' } });
+  store.notes.push(note);
+  switchNote(note.id);
+  const box = $('#settingsBox');
+  box.open = true;
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  showToast(`ノート「${name}」を作りました。試験日を入れておきましょう`);
+}
+
+// ノートの削除
+$('#delNoteBtn').addEventListener('click', () => {
+  if (store.notes.length === 1) { showToast('ノートが1つだけのときは削除できません'); return; }
+  if (!confirm(`ノート「${data.settings.examName}」を削除します。中の記録もすべて消え、元に戻せません。よろしいですか？`)) return;
+  store.notes = store.notes.filter(n => n !== data);
+  switchNote(store.notes[0].id);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  showToast('ノートを削除しました');
+});
+
+// バックアップ（ファイルに書き出す）すべてのノートが入ります
 $('#exportBtn').addEventListener('click', () => {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify(store, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `wasurena-backup-${today()}.json`;
@@ -1273,10 +1364,13 @@ $('#importFile').addEventListener('change', e => {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const d = JSON.parse(reader.result);
-      if (!Array.isArray(d.items)) throw new Error();
-      if (!confirm(`${d.items.length}件の項目を読み込みます。今のデータは置き換わります。よろしいですか？`)) return;
-      data = normalize(d);
+      const next = toStore(JSON.parse(reader.result));
+      const names = next.notes.map(n => `・${n.settings.examName}（項目${n.items.length}件）`).join('\n');
+      if (!confirm(`次のノートを読み込みます。\n${names}\n\nこの端末のノートはすべて置き換わります。よろしいですか？`)) return;
+      next.theme = store.theme;
+      store = next;
+      data = store.notes.find(n => n.id === store.currentId);
+      selectedId = null;
       saveData();
       render();
       showToast('バックアップから戻しました');
